@@ -7,6 +7,7 @@ import io
 import re
 
 import streamlit as st
+from asset_review import POLICY
 from demo_local import analyze, clean, models, version, EXAMPLE, THRESHOLD
 
 st.set_page_config(page_title="SOC Desk | Incident review", layout="wide", page_icon="🔷")
@@ -94,9 +95,20 @@ def show_report(data, ids):
     for key, title in [("incident_type","Incident type"),("asset_type","Affected asset")]:
         item=data[key]
         label=item["label"]
+        if item.get("decision") == "physical_storage":
+            cards.append(f'<div class="tile"><div class="sub">{title}</div><b>Media</b>'
+                         '<div class="hint">Storage rule · verify medium</div></div>')
+            continue
         value=item["scores"][label]
         cards.append(f'<div class="tile"><div class="sub">{title}</div><b>{html.escape(label)}</b><div class="meter"><i style="width:{100*value:.2f}%"></i></div><span class="score">{value:.2%}</span> <span class="hint">model score</span></div>')
     ui('<div class="result">'+''.join(cards)+'</div>')
+    asset=data["asset_type"]
+    if asset["decision"] == "physical_storage":
+        st.info("The alert names a physical storage medium. The storage rule changed "
+                f"MiniLM’s Server prediction ({asset['scores']['Server']:.2%}) to Media. "
+                "Confirm the affected asset before acting.")
+    elif asset["decision"] == "review":
+        st.warning("Storage is mentioned, but the context needs review. The model label was kept.")
     header("03","Response options")
     r=data["response"]
     ui('<div class="hint">Ranked by score, not urgency. Confirm the evidence before taking action.</div>')
@@ -119,6 +131,7 @@ def show_report(data, ids):
                 desc=f"{item['model']}, epoch {item['epoch']}" 
             st.markdown(f"**{label}** · {desc}")
             st.write(" · ".join(f"{AREAS[k][0] if k in AREAS else k} {v:.2%}" for k,v in item["scores"].items()))
+        st.caption(f"Asset rule {POLICY} · Original MiniLM label: {asset['raw_label']}. Scores above are unchanged.")
         st.caption("Response threshold 50%. Scores are uncalibrated. Each prompt is fixed text for its category.")
         st.code(f"P1 event  {ids[0]}\nP1 asset  {ids[1]}\nP2        {ids[2]}",language=None)
 
@@ -138,9 +151,9 @@ def single(ids):
         a,b=st.columns([2.4,1])
         clicked=a.button("Analyze incident",type="primary",use_container_width=True)
         b.button("Clear",on_click=fill,args=("",),use_container_width=True)
-        st.caption("Each classifier picks one of three labels. Review unusual or incomplete cases manually.")
+        st.caption("MiniLM classifies the asset. An explicit storage rule may change Server to Media. Review ambiguous cases manually.")
         # Remove stale predictions after the text or weights change.
-        key=(text,ids)
+        key=(text,ids,POLICY)
         if st.session_state.get("case_key")!=key or clicked:
             st.session_state.pop("report",None)
         if clicked:
@@ -207,6 +220,16 @@ def result_row(name,data,ids):
         item=data[task]
         out[task]=item["label"]
         out[task+"_score"]=round(item["scores"][item["label"]],7)
+    asset=data["asset_type"]
+    out["asset_type_raw"]=asset["raw_label"]
+    out["asset_type_raw_score"]=round(asset["scores"][asset["raw_label"]],7)
+    out["asset_decision"]=asset["decision"]
+    out["asset_policy"]=asset["policy"]
+    # There is no probability for a rule decision. Keep the model scores separately.
+    if asset["decision"]=="physical_storage":
+        out["asset_type_score"]=""
+    for name,value in asset["scores"].items():
+        out["asset_model_"+name.lower().replace(" ","_")+"_score"]=round(value,7)
     r=data["response"]
     out["top1_raw"]=max(r["scores"],key=r["scores"].get)
     out["shown"]="|".join(r["display"])
@@ -236,7 +259,7 @@ def batch(ids):
             st.session_state.pop("batch_result",None)
             st.warning(str(exc))
             return
-        key=(rows,ids)
+        key=(rows,ids,POLICY)
         if st.session_state.get("batch_key")!=key:
             st.session_state.pop("batch_result",None)
         if st.button(f"Analyze {len(rows)} alerts",type="primary"):
@@ -259,11 +282,16 @@ def batch(ids):
         res=st.session_state.batch_result
         header("02","Batch results")
         st.caption(f"{len(res)} reviewed · {sum(bool(x['truncated']) for x in res)} truncated · {sum(x['below_threshold'] for x in res)} with no match at 50% or higher")
+        reason={"physical_storage":"Storage rule", "model":"Model", "review":"Check context"}
         grid=[{"Case":x["case_id"],"Incident":x["incident_type"],"Asset":x["asset_type"],
+               "Asset decision":reason[x["asset_decision"]],
                "Response options":", ".join(AREAS[k][0] for k in x["shown"].split("|") if k) or "Manual review",
                "More matches":", ".join(AREAS[k][0] for k in x["additional"].split("|") if k) or "—",
                "Input":"Truncated" if x["truncated"] else "Full"} for x in res]
         st.dataframe(grid,hide_index=True,use_container_width=True)
+        st.caption(f"Asset rule {POLICY} · Storage rule changed Server to Media in "
+                   f"{sum(x['asset_decision']=='physical_storage' for x in res)} cases. "
+                   "The CSV keeps the original model label and scores. Rule decisions have no confidence score.")
         st.download_button("Export results CSV",csv_data(res),"soc_results.csv","text/csv",type="primary")
         st.caption("Response options shows up to two matches at 50% or higher. The file includes all scores and matches. The raw top label can be below the cutoff. Alert text is omitted.")
         with st.expander("Model versions"):

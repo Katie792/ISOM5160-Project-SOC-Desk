@@ -10,6 +10,7 @@ from safetensors import safe_open
 from p1_pipeline import build, selected
 from p2_pipeline import build_pipeline, THRESHOLD
 from encoder import CHOICE, prefix
+from asset_review import POLICY, decide
 
 ROOT = Path(__file__).resolve().parent
 # Read the P1 run made on this computer. The older demo uses results/ instead.
@@ -74,6 +75,11 @@ def analyze(text, pipes):
             clipped.append(task)
         result = pipe(text)
         output[task] = dict(result, model=pipe.key, epoch=pipe.epoch)
+    # Keep MiniLM's original label and scores. Only the asset decision can change.
+    asset = output["asset_type"]
+    raw = asset["label"]
+    final, reason = decide(text, raw, "asset_type" in clipped)
+    asset.update(label=final, raw_label=raw, decision=reason, policy=POLICY)
     # P2 reads the same text. It never receives the P1 predictions.
     if len(response.tokenizer(text, truncation=False, verbose=False)["input_ids"]) > LIMIT:
         clipped.append("response")
